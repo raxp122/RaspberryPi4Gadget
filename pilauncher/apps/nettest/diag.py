@@ -11,7 +11,10 @@ from .common import (LISTEN_MAX, DHCP_WAIT, INTERNET_URL, HTTPS_URL, DNS_TEST_NA
 
 # ============================================================ diagnostica
 class Diagnosis:
-    """Esegue i controlli in un thread e tiene lo stato da mostrare."""
+    """Esegue i controlli in un thread e tiene lo stato da mostrare.
+
+    Le sottoclassi (es. Tester stampanti) cambiano 'order' e 'steps()' per riusare link, switch e IP."""
+    order = ORDER
 
     def __init__(self, on_change, get_targets=lambda: []):
         self.on_change, self.get_targets = on_change, get_targets
@@ -54,14 +57,14 @@ class Diagnosis:
         self.on_change()
 
     def reset(self, st, summary):
-        for k in ORDER:
+        for k in self.order:
             if k != "switch":
                 self.set(k, st, summary)
         self.set("switch", st, summary)
 
     def start(self):
         if not nd.iface_present():
-            for k in ORDER:
+            for k in self.order:
                 self.set(k, "off", "")
             self.set("link", "fail", f"Interfaccia {nd.IFACE} non trovata")
             return
@@ -101,18 +104,17 @@ class Diagnosis:
     def _sequence(self):
         self.running = True
         try:
-            for k in ORDER:
+            for k in self.order:
                 if k != "switch":
                     self.set(k, "wait", "")
             self._check_link()
             if not nd.carrier():
                 return
             if not self._check_ip():
-                for k in ("gw", "dns", "inet", "svc"):
+                for k in self.order[self.order.index("ip") + 1:]:
                     self.set(k, "off", "Serve un indirizzo IP")
                 return
-            for key, step in (("ip", self._ip_extra), ("gw", self._check_gw), ("dns", self._check_dns),
-                              ("inet", self._check_inet), ("svc", self._check_services)):
+            for key, step in self.steps():
                 self._safe(key, step)
         finally:
             self.running = False
@@ -122,6 +124,11 @@ class Diagnosis:
                 except Exception:  # noqa: BLE001
                     traceback.print_exc()
             self.on_change()
+
+    def steps(self):
+        """Controlli dopo l'indirizzo IP, in ordine."""
+        return (("ip", self._ip_extra), ("gw", self._check_gw), ("dns", self._check_dns),
+                ("inet", self._check_inet), ("svc", self._check_services))
 
     def _safe(self, key, step):
         """Un errore in un controllo non deve fermare gli altri né il thread che segue il cavo."""

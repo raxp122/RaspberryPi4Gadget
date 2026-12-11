@@ -27,15 +27,15 @@ def _version(mgr):
     return up.version if up else "?"
 
 
-def build(mgr, diag, label):
-    """Report completo, in testo semplice."""
+def build(mgr, diag, label, order=ORDER, names=NAMES, head="REPORT TESTER RETE", extra=()):
+    """Report completo, in testo semplice. extra = righe aggiunte dopo l'intestazione."""
     when = time.strftime("%d/%m/%Y %H:%M")
     li = diag.li or {}
-    out = ["REPORT TESTER RETE", f"Data: {when}", f"Presa: {label or '-'}",
-           f"Tester: {sysm.hostname()} · PiLauncher {_version(mgr)} · MAC {li.get('mac') or '?'}", ""]
-    for k in ORDER:
+    out = [head, f"Data: {when}", f"Presa: {label or '-'}",
+           f"Tester: {sysm.hostname()} · PiLauncher {_version(mgr)} · MAC {li.get('mac') or '?'}", *extra, ""]
+    for k in order:
         c = diag.get(k)
-        out.append(f"[{MARK.get(c['st'], c['st'])}] {NAMES[k]}: {c['sum'] or '-'}")
+        out.append(f"[{MARK.get(c['st'], c['st'])}] {names[k]}: {c['sum'] or '-'}")
         for h in c["hints"]:
             out.append(f"   ! {h}")
         for key, val in c["rows"]:
@@ -44,16 +44,16 @@ def build(mgr, diag, label):
     return "\n".join(out).rstrip() + "\n"
 
 
-def summary(mgr, diag, label):
+def summary(mgr, diag, label, order=ORDER, names=NAMES, head="Tester rete", keep_rows=None):
     """Versione corta per il QR: una riga per controllo più i dati chiave."""
     when = time.strftime("%d/%m/%Y %H:%M")
-    out = [f"Tester rete {when}", f"Presa: {label or '-'}"]
-    for k in ORDER:
+    out = [f"{head} {when}", f"Presa: {label or '-'}"]
+    for k in order:
         c = diag.get(k)
-        out.append(f"[{MARK.get(c['st'], c['st'])}] {NAMES[k]}: {c['sum'] or '-'}")
+        out.append(f"[{MARK.get(c['st'], c['st'])}] {names[k]}: {c['sum'] or '-'}")
         keep = {"switch": ("Switch", "Porta", "Descrizione porta", "VLAN dati", "VLAN voce", "IP di gestione"),
                 "ip": ("Gateway", "DNS", "Server DHCP", "IP duplicato", "Server DHCP che rispondono"),
-                "link": ("Errori CRC",)}.get(k, ())
+                "link": ("Errori CRC",), **(keep_rows or {})}.get(k, ())
         for key, val in c["rows"]:
             if key in keep and val not in ("0", "No", "—"):
                 out.append(f" {key}: {val}")
