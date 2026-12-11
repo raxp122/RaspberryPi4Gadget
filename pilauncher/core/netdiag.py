@@ -646,6 +646,180 @@ def ntp_offset(server, iface=IFACE, timeout=2.0):
         s.close()
 
 
+# ==================================================================== TLS
+TLS_PORTS = {443, 465, 636, 853, 993, 995, 3269, 5061, 8443, 9443}
+
+
+def _name(parts):
+    d = {}
+    for rdn in parts or ():
+        for k, v in rdn:
+            d[k] = v
+    return d
+
+
+def _decode_der(der):
+    """Dettagli di un certificato non verificato (API interna di CPython, se manca ritorna {})."""
+    import ssl
+    import tempfile
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".pem") as f:
+            f.write(ssl.DER_cert_to_PEM_cert(der))
+            f.flush()
+            return ssl._ssl._test_decode_cert(f.name)  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _cert_info(cert):
+    import ssl
+    subj, iss = _name(cert.get("subject")), _name(cert.get("issuer"))
+    info = {"subject": subj.get("commonName", ""), "issuer": iss.get("organizationName") or iss.get("commonName", ""),
+            "issuer_cn": iss.get("commonName", ""), "days": None}
+    if cert.get("notAfter"):
+        try:
+            info["days"] = int((ssl.cert_time_to_seconds(cert["notAfter"]) - time.time()) // 86400)
+        except ValueError:
+            pass
+    return info
+
+
+def _tcp_socket(ip, port, iface, timeout):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if iface:
+        try:
+            s.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, iface.encode() + b"\0")
+        except OSError:
+            pass
+    s.settimeout(timeout)
+    s.connect((ip, int(port)))
+    return s
+
+
+def tls_check(ip, port=443, server_name=None, iface=IFACE, timeout=5.0):
+    """Connessione TCP + handshake TLS con verifica del certificato.
+    kind: '' (tutto ok), 'tcp' (connessione fallita), 'tls' (handshake interrotto), 'cert' (certificato non valido)."""
+    import ssl
+    res = {"ok": False, "kind": "", "error": "", "version": "", "subject": "", "issuer": "", "issuer_cn": "",
+           "days": None, "ms": None}
+    sni = server_name if server_name and not valid_ip(server_name) else None
+    t0 = time.time()
+    try:
+        raw = _tcp_socket(ip, port, iface, timeout)
+    except socket.timeout:
+        res.update(kind="tcp", error="Nessuna risposta (filtrata?)")
+        return res
+    except ConnectionRefusedError:
+        res.update(kind="tcp", error="Rifiutata (servizio spento)")
+        return res
+    except OSError as e:
+        res.update(kind="tcp", error=e.strerror or str(e))
+        return res
+    ctx = ssl.create_default_context()
+    if not sni:
+        ctx.check_hostname = False
+    try:
+        with ctx.wrap_socket(raw, server_hostname=sni) as ss:
+            res.update(ok=True, version=ss.version() or "", ms=(time.time() - t0) * 1000)
+            res.update(_cert_info(ss.getpeercert() or {}))
+            return res
+    except ssl.SSLCertVerificationError as e:
+        res.update(kind="cert", error=getattr(e, "verify_message", "") or str(e))
+    except (ssl.SSLError, ConnectionResetError, socket.timeout, OSError) as e:
+        res.update(kind="tls", error=str(e) or e.__class__.__name__)
+        return res
+    # certificato non verificato: lo rileggo senza verifica per sapere chi l'ha emesso
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with ctx.wrap_socket(_tcp_socket(ip, port, iface, timeout), server_hostname=sni) as ss:
+            res["version"] = ss.version() or ""
+            der = ss.getpeercert(binary_form=True)
+            if der:
+                res.update(_cert_info(_decode_der(der)))
+    except OSError:
+        pass
+    return res
+
+
+INSPECTION_HINTS = ("fortinet", "fortigate", "palo alto", "zscaler", "sophos", "check point", "checkpoint", "cisco umbrella",
+                    "netskope", "forcepoint", "watchguard", "barracuda", "kaspersky", "eset", "bitdefender", "avast")
+
+
+def tls_verdict(r, host):
+    """Spiegazione per l'helpdesk: (stato, riassunto, avviso o '')."""
+    if r["ok"]:
+        exp = f" · scade tra {r['days']} giorni" if r["days"] is not None else ""
+        if r["days"] is not None and r["days"] < 15:
+            return "warn", f"TLS ok ({r['version']}){exp}", f"Il certificato di {host} scade tra {r['days']} giorni"
+        return "ok", f"TLS ok · {r['version']} · {r['issuer'] or '?'}{exp}", ""
+    if r["kind"] == "tcp":
+        if "filtrata" in r["error"]:
+            return "fail", "Nessuna risposta", f"{host}: la connessione non arriva, probabile blocco del firewall"
+        return "fail", r["error"], f"{host}: {r['error']}"
+    if r["kind"] == "tls":
+        return "fail", "Connessione chiusa durante TLS", (f"{host}: la connessione si apre ma viene chiusa durante "
+                                                           "l'handshake: firewall applicativo o proxy che blocca il sito")
+    err = r["error"].lower()
+    who = r["issuer"] or r["issuer_cn"] or "?"
+    if "expired" in err:
+        return "fail", "Certificato scaduto", f"Il certificato di {host} è scaduto"
+    if "hostname" in err or "ip address mismatch" in err:
+        return "warn", "Certificato per un altro nome", f"Il certificato di {host} è intestato a {r['subject'] or '?'}"
+    inspect = any(k in who.lower() for k in INSPECTION_HINTS)
+    if inspect:
+        return "warn", f"Ispezione SSL ({who})", (f"{host}: il certificato è emesso da {who}, il firewall ispeziona "
+                                                  "il traffico; i PC devono avere la sua CA installata")
+    return "warn", f"CA non riconosciuta ({who})", (f"{host}: certificato emesso da {who}, che il tester non conosce: "
+                                                     "CA aziendale interna o ispezione SSL del firewall")
+
+
+# ==================================================================== SIP
+def sip_options(ip, port=5060, iface=IFACE, timeout=2.0, host=None):
+    """Invia un SIP OPTIONS via UDP. Ritorna {ok, code, reason, ms, server, error}."""
+    host = host or ip
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        if iface:
+            try:
+                s.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, iface.encode() + b"\0")
+            except OSError:
+                pass
+        s.settimeout(timeout)
+        s.connect((ip, int(port)))
+        lip, lport = s.getsockname()
+        tag, branch, cid = (f"{random.getrandbits(48):x}" for _ in range(3))
+        msg = (f"OPTIONS sip:{host} SIP/2.0\r\n"
+               f"Via: SIP/2.0/UDP {lip}:{lport};branch=z9hG4bK{branch};rport\r\n"
+               f"Max-Forwards: 70\r\nFrom: <sip:tester@{lip}>;tag={tag}\r\nTo: <sip:{host}>\r\n"
+               f"Call-ID: {cid}@{lip}\r\nCSeq: 1 OPTIONS\r\nContact: <sip:tester@{lip}:{lport}>\r\n"
+               f"Accept: application/sdp\r\nUser-Agent: PiLauncher-Tester\r\nContent-Length: 0\r\n\r\n")
+        t0 = time.time()
+        s.send(msg.encode())
+        while True:
+            data = s.recv(65535).decode("utf-8", "replace")
+            if cid in data:
+                break
+        ms = (time.time() - t0) * 1000
+    except socket.timeout:
+        return {"ok": False, "code": None, "reason": "", "ms": None, "server": "", "error": "Nessuna risposta"}
+    except OSError as e:
+        return {"ok": False, "code": None, "reason": "", "ms": None, "server": "",
+                "error": "Porta chiusa (ICMP)" if isinstance(e, ConnectionRefusedError) else (e.strerror or str(e))}
+    finally:
+        s.close()
+    first = data.split("\r\n", 1)[0]
+    m = re.match(r"SIP/2\.0 (\d{3}) ?(.*)", first)
+    server = ""
+    for line in data.split("\r\n"):
+        if line.lower().startswith(("server:", "user-agent:")):
+            server = line.split(":", 1)[1].strip()
+            break
+    return {"ok": bool(m), "code": int(m.group(1)) if m else None, "reason": m.group(2) if m else first[:60],
+            "ms": ms, "server": server, "error": ""}
+
+
 # ======================================================== ARP: duplicati e scansione
 def _arp_frame(src_mac, src_ip, dst_ip):
     return (b"\xff" * 6 + src_mac + b"\x08\x06" + struct.pack(">HHBBH", 1, 0x0800, 6, 4, 1) + src_mac

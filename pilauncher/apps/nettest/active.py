@@ -5,9 +5,10 @@ import threading
 from core import netdiag as nd
 from core.framework import Screen
 from core.keyboard import Keyboard
-from core.ui import T, ListView, Toggle, text, wrap
+from core.ui import T, ListView, Toggle, render_row, text, wrap
 
 from .common import Detail, net_cfg
+from .expected import compare, expected, ranges
 
 COMMON_PORTS = [(21, "FTP"), (22, "SSH"), (23, "Telnet"), (25, "SMTP"), (53, "DNS"), (80, "HTTP"), (88, "Kerberos"),
                 (135, "RPC"), (139, "NetBIOS"), (389, "LDAP"), (443, "HTTPS"), (445, "SMB"), (515, "LPD"),
@@ -89,6 +90,7 @@ class ScanScreen(Screen):
         self.ipi = ipi
         self.net = ipaddress.IPv4Network(f"{ipi['addr']}/{ipi['prefix']}", strict=False)
         self.done, self.prog, self.res = False, (0, 0, 0), []
+        self.found, self.cmp = [], None
 
     def enter(self):
         self.build()
@@ -105,32 +107,75 @@ class ScanScreen(Screen):
                 self.done = True
                 return
             dns = self.ipi.get("dns") or []
-            items = []
-            for ip, mac in found:
-                name = ""
+            names = {}
+            for k, (ip, _mac) in enumerate(found):
                 if dns:
                     r = nd.dns_lookup(dns[0], nd.reverse_name(ip), "PTR", timeout=0.7)
-                    name = r["answers"][0] if r["ok"] else ""
-                v = nd.vendor(mac)
-                items.append({"title": ip + (f"  {name}" if name else ""),
-                              "subtitle": mac + (f" · {v}" if v else ""), "static": True})
-                self.prog = (self.prog[1], self.prog[1], len(items))
+                    names[ip] = r["answers"][0] if r["ok"] else ""
+                self.prog = (self.prog[1], self.prog[1], k + 1)
                 self.mgr.dirty = True
-            self.res = items
+            self.found = found
+            self.cmp = compare(found, str(self.net), self.ipi["addr"], expected(self.mgr))
+            self.res = self._items(names)
             self.done = True
             self.build()
             self.mgr.dirty = True
 
         threading.Thread(target=job, daemon=True).start()
 
+    def _items(self, names):
+        """Elenco con sezioni: attesi (presenti, MAC diverso, assenti), altri dispositivi, IP liberi."""
+        c, out = self.cmp, []
+
+        def head(t):
+            out.append({"title": t, "static": True, "title_color": T["accent2"]})
+
+        def dev(ip, mac):
+            v = nd.vendor(mac)
+            return (ip + (f"  {names.get(ip)}" if names.get(ip) else ""), mac + (f" · {v}" if v else ""))
+
+        exp_n = len(c["present"]) + len(c["wrong_mac"]) + len(c["missing"])
+        if exp_n:
+            head(f"IP ATTESI · {len(c['present'])}/{exp_n} presenti")
+            for e in c["wrong_mac"]:
+                out.append({"title": f"{e['ip']}  {e.get('name', '')}", "static": True, "title_color": T["danger"],
+                            "subtitle": f"MAC diverso: risponde {e['seen_mac']}, atteso {e['mac']}",
+                            "subtitle_color": T["danger"]})
+            for e in c["missing"]:
+                out.append({"title": f"{e['ip']}  {e.get('name', '')}", "static": True, "title_color": T["warn"],
+                            "subtitle": "Non risponde: spento, scollegato o in un'altra rete",
+                            "subtitle_color": T["warn"]})
+            for e in c["present"]:
+                t, sub = dev(e["ip"], e["seen_mac"])
+                out.append({"title": f"{e['ip']}  {e.get('name', '')}", "subtitle": sub, "static": True,
+                            "title_color": T["ok"]})
+        head(f"{'ALTRI DISPOSITIVI' if exp_n else 'DISPOSITIVI'} · {len(c['unknown'])}")
+        for ip, mac in c["unknown"]:
+            t, sub = dev(ip, mac)
+            out.append({"title": t, "subtitle": sub + (" · non in lista" if exp_n else ""), "static": True})
+        head(f"IP LIBERI · {len(c['free'])}")
+        txt = ranges(c["free"])
+        for ln in wrap(txt or "nessuno", 12, self.body.w - 30):
+            out.append({"title": ln, "static": True, "small": True})
+        out.append({"title": "Liberi = nessuna risposta ora e non in lista; esclusi il primo e l'ultimo indirizzo.",
+                    "static": True, "small": True, "title_color": T["muted"]})
+        return out
+
     def build(self):
         b = self.body
-        self.widgets = [ListView((b.x, b.y + 30, b.w, b.h - 30), self.res, 44,
+        self.widgets = [ListView((b.x, b.y + 30, b.w, b.h - 30), self.res, 44, render=_scan_row,
                                  empty_text="" if not self.done else "Nessun dispositivo ha risposto")]
 
     def draw_content(self, s):
         b = self.body
         i, n, found = self.prog
-        msg = (f"{len(self.res)} dispositivi in {self.net}" if self.done else
+        msg = (f"{len(self.found)} dispositivi in {self.net}" if self.done else
                f"Scansione di {self.net}: {i}/{n} · {found} trovati…")
         text(s, msg, (b.x + 14, b.y + 15), 13, T["muted"], anchor="midleft")
+
+
+def _scan_row(s, r, it):
+    if it.get("small"):
+        text(s, it["title"], (r.x + 14, r.centery), 12, it.get("title_color"), anchor="midleft", maxw=r.w - 28)
+    else:
+        render_row(s, r, it)

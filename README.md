@@ -145,6 +145,16 @@ ones that are being looked for but not answering (often the IP of the PC that wa
 - **Socket history**: every test with date and time (see [History](#history)).
 - **Saved reports**: read them again, show them as a QR code, or share them on a read-only web page.
 - **Company servers**: the list of servers to check on every test (see below).
+- **Test a site or server** (`name:port`, 443 by default): DNS, TCP and, on encrypted ports, the TLS handshake and
+  certificate. It tells apart a firewall that drops the connection, a proxy that closes it during the handshake,
+  SSL inspection (certificate issued by the firewall, e.g. Fortinet, Palo Alto, Zscaler), an internal CA the tester
+  does not know, an expired certificate and a certificate for the wrong name.
+- **PBX (SIP)**: sends three SIP OPTIONS requests over UDP and checks TCP 5060. Any SIP answer means the network is
+  fine and a phone that does not register has an account or configuration problem; no answer points to the firewall,
+  a missing VPN or a SIP ALG.
+- **Expected IPs**: the list of devices with a static IP (POS terminals, printers, tills, controllers), entered by hand
+  or imported from an `ip-attesi.csv` file (`ip;name;mac`) copied onto the Quick Keyboard drive. The network scan
+  compares it with what answers (see Active scans).
 - **Continuous ping** to any address, with a latency graph.
 - **Blink the switch port**: turns the link off and on every 1.5 s for 30 s, so the port LED in the network cabinet
   blinks and you can find the right socket.
@@ -152,7 +162,9 @@ ones that are being looked for but not answering (often the IP of the PC that wa
   supports it.
 - **Renew DHCP**, **detailed DHCP test**, **resolve a name** on all DNS servers.
 - **Active scans** (off until you enable them): devices on the subnet via ARP, with name and vendor, and the open
-  ports among 23 common ones on a given address. They send traffic to many addresses, so use them only where you
+  ports among 23 common ones on a given address. With a list of expected IPs the device scan shows which expected
+  devices are present, missing or answering with a different MAC, which devices are not on the list, and the free
+  addresses (no answer and not on the list) to use before assigning a static IP. They send traffic to many addresses, so use them only where you
   are allowed to.
 
 <p align="center">
@@ -168,8 +180,13 @@ description) and saves a plain-text report with everything collected. From there
 
 The last 200 reports are kept in `/opt/pilauncher/data/reports/`.
 
+<p align="center">
+  <img src="docs/screenshots/nettest-scan.png" width="420" alt="Scan compared with expected IPs">
+  <img src="docs/screenshots/nettest-tls.png" width="420" alt="TLS test showing SSL inspection">
+</p>
+
 **Company servers**: enter name, address (IP or host name) and TCP ports of the servers to check, with the on-screen
-or a USB keyboard. The list is stored **only on the Pi** (`/opt/pilauncher/data/config.json`) and never goes to GitHub.
+or a USB keyboard. Encrypted ports (443, 636, 8443, …) also get the TLS handshake and certificate check described above. The list is stored **only on the Pi** (`/opt/pilauncher/data/config.json`) and never goes to GitHub.
 
 During the automatic checks the tester listens to the switch's service traffic (LLDP, CDP, STP, 802.1X) and only
 sends what a normal PC sends: DHCP, an ARP probe for its own address, ping, DNS, connections to the configured

@@ -232,6 +232,34 @@ def main():
     shot("nettest-qr", rp.QrScreen(mgr, rp.pages(short)), build=False)
     nt.diag.close()
 
+    # Expected IPs and scan comparison, TLS probe
+    from apps.nettest.active import ScanScreen
+    from apps.nettest.expected import ExpectedScreen
+    ctx.config["nettest"]["expected"] = [
+        {"ip": "10.20.4.10", "name": "POS cassa 1", "mac": "00:11:22:33:44:55"},
+        {"ip": "10.20.4.11", "name": "Stampante etichette", "mac": ""},
+        {"ip": "10.20.4.12", "name": "Cassa 2", "mac": "aa:bb:cc:dd:ee:ff"},
+        {"ip": "10.20.4.20", "name": "Controller Wi-Fi", "mac": ""}]
+    shot("nettest-expected", ExpectedScreen(mgr))
+    nd.arp_scan = lambda *a, **k: [("10.20.4.1", "00:00:0c:9f:f0:01"), ("10.20.4.10", "00:11:22:33:44:55"),
+                                   ("10.20.4.12", "11:11:11:11:11:11"), ("10.20.4.20", "00:0b:86:aa:bb:cc"),
+                                   ("10.20.4.50", "de:ad:be:ef:00:01")]
+    sc = ScanScreen(mgr, nd.ip_info())
+    mgr.stack = [sc]
+    sc.enter()
+    for _ in range(50):
+        time.sleep(0.05)
+        if sc.done:
+            break
+    shot("nettest-scan", sc)
+    r = {"ok": False, "kind": "cert", "error": "unable to get local issuer certificate", "version": "TLSv1.3",
+         "subject": "updates.example.com", "issuer": "Fortinet", "issuer_cn": "FortiGate CA", "days": 80, "ms": 30}
+    st, summ, hint = nd.tls_verdict(r, "updates.example.com")
+    shot("nettest-tls", Detail(mgr, "updates.example.com:443", [
+        ("Indirizzo", "93.184.215.14"), ("Rete usata", "Ethernet"), ("Porta 443", summ),
+        ("Certificato per", r["subject"]), ("Emesso da", r["issuer"]), ("Scadenza", "tra 80 giorni"),
+        ("Protocollo", r["version"])], [hint]))
+
     # Wi-Fi tester
     from apps.wifitest.main import WifiTest, Aps, Channels, Monitor
     wt = WifiTest(mgr)
