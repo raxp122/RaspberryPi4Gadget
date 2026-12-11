@@ -6,10 +6,12 @@ il Pi poi li legge e li cancella direttamente dall'immagine, quando il PC non la
 - format_fat16(path, mb, label): crea un'immagine FAT16 senza tabella delle partizioni ("superfloppy").
 - list_files(path): file nella cartella principale (con i nomi lunghi), per FAT16 e FAT32.
 - read_file(path, entry) / delete_file(path, entry).
+- write_file(path, name, data): crea o sostituisce un file con nome 8.3 (es. lo script della Diagnostica PC).
 """
 import os
 import random
 import struct
+import time
 
 SECTOR = 512
 
@@ -73,6 +75,7 @@ class _Fs:
         self.root_start = self.reserved + self.nfats * self.fat_size
         self.data_start = self.root_start + self.root_sectors
         clusters = (total - self.data_start) // self.spc
+        self.clusters = clusters
         if clusters < 4085:
             raise ValueError("FAT12 non supportata")
         self.fat32 = clusters >= 65525
@@ -191,6 +194,66 @@ def delete_file(path, entry):
         for off in entry["slots"]:
             f.seek(off)
             f.write(b"\xE5")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _short_name(name):
+    base, _, ext = name.rpartition(".") if "." in name else (name, "", "")
+    ok = all(c.isalnum() or c in "_-" for c in base + ext)
+    if not (ok and name.isascii() and 1 <= len(base) <= 8 and len(ext) <= 3):
+        raise ValueError(f"Nome non valido per FAT 8.3: {name}")
+    flags = (0x08 if base.islower() else 0) | (0x10 if ext.islower() else 0)  # minuscole come le mostra Windows
+    return (base.upper().ljust(8) + ext.upper().ljust(3)).encode("ascii"), flags
+
+
+def _dos_time(t):
+    lt = time.localtime(t)
+    return (((lt.tm_hour << 11) | (lt.tm_min << 5) | (lt.tm_sec // 2)),
+            (((max(1980, lt.tm_year) - 1980) << 9) | (lt.tm_mon << 5) | lt.tm_mday))
+
+
+def write_file(path, name, data):
+    """Crea o sostituisce un file nella cartella principale. Nome 8.3 (minuscolo o maiuscolo, senza nome lungo)."""
+    raw, flags = _short_name(name)
+    for e in list_files(path):
+        if e["name"].upper() == name.upper():
+            delete_file(path, e)
+    with open(path, "r+b") as f:
+        fs = _Fs(f)
+        slot = None
+        for off in fs.root_slots():
+            f.seek(off)
+            if f.read(1)[0] in (0x00, 0xE5):
+                slot = off
+                break
+        if slot is None:
+            raise OSError("Cartella principale piena")
+        need = (len(data) + fs.csize - 1) // fs.csize
+        free = []
+        for c in range(2, fs.clusters + 2):
+            if len(free) >= need:
+                break
+            if fs.fat_get(c) == 0:
+                free.append(c)
+        if len(free) < need:
+            raise OSError("Spazio esaurito")
+        end = 0x0FFFFFFF if fs.fat32 else 0xFFFF
+        for i, c in enumerate(free):
+            fs.fat_set(c, free[i + 1] if i + 1 < len(free) else end)
+            chunk = data[i * fs.csize:(i + 1) * fs.csize]
+            f.seek(fs.cluster_off(c))
+            f.write(chunk + bytes(fs.csize - len(chunk)))
+        first = free[0] if free else 0
+        tm, dt = _dos_time(time.time())
+        e = bytearray(32)
+        e[0:11] = raw
+        e[11] = 0x20   # archivio
+        e[12] = flags
+        struct.pack_into("<HHHHHHHI", e, 14, tm, dt, dt, first >> 16 if fs.fat32 else 0, tm, dt, first & 0xFFFF,
+                         len(data))
+        f.seek(slot)
+        f.write(e)
         f.flush()
         os.fsync(f.fileno())
 
