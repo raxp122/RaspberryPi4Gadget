@@ -387,6 +387,7 @@ class Diagnosis:
         tg = self.get_targets()
         dns = self.ipi["dns"]
         rows, hints, ok, tot = [], [], 0, 0
+        warn_tls = [False]
         self.set("svc", "run", "Controllo…")
         for t in tg:
             tot += 1
@@ -397,12 +398,23 @@ class Diagnosis:
                 continue
             ports = t.get("ports") or []
             if ports:
-                res = [(p, nd.tcp_check(ip, p)) for p in ports]
-                good = all(r["ok"] for _, r in res)
-                val = " · ".join(f"{p} {'ok' if r['ok'] else 'NO'}" for p, r in res)
-                bad = [f"{p}: {r['error']}" for p, r in res if not r["ok"]]
-                if bad:
-                    hints.append(f"{label}: " + "; ".join(bad))
+                parts, good = [], True
+                for p in ports:
+                    if p in nd.TLS_PORTS:   # porte cifrate: anche handshake TLS e certificato
+                        r = nd.tls_check(ip, p, t["host"])
+                        st, summ, hint = nd.tls_verdict(r, f"{label} ({p})")
+                        good &= r["kind"] != "tcp"
+                        warn_tls[0] |= st != "ok"
+                        parts.append(f"{p} {summ}")
+                        if hint:
+                            hints.append(hint)
+                    else:
+                        r = nd.tcp_check(ip, p)
+                        good &= r["ok"]
+                        parts.append(f"{p} {'ok' if r['ok'] else 'NO'}")
+                        if not r["ok"]:
+                            hints.append(f"{label}: {p}: {r['error']}")
+                val = " · ".join(parts)
             else:
                 pr = nd.ping(ip, 2)
                 good = pr.get("recv", 0) > 0
@@ -432,8 +444,8 @@ class Diagnosis:
             self.set("svc", st_time or "off", "Nessun server configurato · tocca per aggiungerli", rows, hints)
             return
         st = "ok" if ok == tot else "warn" if ok else "fail"
-        if st_time and st == "ok":
-            st = st_time
+        if (st_time or warn_tls[0]) and st == "ok":
+            st = "warn"
         self.set("svc", st, f"{ok}/{tot} raggiungibili", rows, hints)
 
     # ------------------------------------------------------------- switch

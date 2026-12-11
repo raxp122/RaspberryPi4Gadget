@@ -12,7 +12,9 @@ from core.ui import T, Button, ListView, rrect, text
 from .common import Detail
 
 from .active import ActiveScreen
+from .expected import ExpectedScreen
 from .history import HistoryScreen
+from .probes import site_probe, sip_probe
 from .ipconf import dhcp_test
 from .report import ReportsList
 from .targets import TargetsScreen
@@ -33,6 +35,12 @@ class Tools(Screen):
              "act": lambda: self.mgr.push(ReportsList(self.mgr))},
             {"title": "Server aziendali", "subtitle": "Lista dei server da controllare (solo su questo Pi)",
              "act": lambda: self.mgr.push(TargetsScreen(self.mgr, self.main))},
+            {"title": "Prova un sito o un server", "subtitle": "TCP e TLS: firewall, ispezione SSL o client?",
+             "act": lambda: site_probe(self.mgr, self.main)},
+            {"title": "Centralino (SIP)", "subtitle": "Il centralino risponde da questa rete?",
+             "act": lambda: sip_probe(self.mgr, self.main)},
+            {"title": "IP attesi", "subtitle": "POS, stampanti, casse: presenti, assenti, IP liberi",
+             "act": lambda: self.mgr.push(ExpectedScreen(self.mgr))},
             {"title": "Ping continuo", "subtitle": "Verso un indirizzo o un nome a scelta", "act": self.ping},
             {"title": "Lampeggia la porta sullo switch", "subtitle": "Per trovare la porta nell'armadio di rete",
              "act": self.blink},
