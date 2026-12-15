@@ -60,11 +60,15 @@ class Home(Screen):
         a = self.area
         cols, tw, th = 4, 110, 96
         x0 = (a.w - cols * tw) // 2
-        y0 = a.y + 116
+        y0 = a.y + (72 if self.compact else 116)   # con due righe di app l'orologio si rimpicciolisce
         self.widgets = [
             AppTile((x0 + (i % cols) * tw, y0 + (i // cols) * th, tw, th), app, self.open)
             for i, app in enumerate(apps)
         ]
+
+    @property
+    def compact(self):
+        return len(self.mgr.apps) > 4
 
     def open(self, app):
         self.mgr.push(app["screen"](self.mgr))
@@ -72,8 +76,10 @@ class Home(Screen):
     def draw_content(self, s):
         a = self.area
         now = time.localtime()
-        text(s, time.strftime("%H:%M", now), (a.centerx, a.y + 44), 48, bold=True, anchor="center")
+        c = self.compact
+        text(s, time.strftime("%H:%M", now), (a.centerx, a.y + (28 if c else 44)), 36 if c else 48, bold=True,
+             anchor="center")
         data = f"{GIORNI[now.tm_wday].capitalize()} {now.tm_mday} {MESI[now.tm_mon - 1]}"
-        text(s, data, (a.centerx, a.y + 84), 15, T["muted"], anchor="center")
+        text(s, data, (a.centerx, a.y + (56 if c else 84)), 13 if c else 15, T["muted"], anchor="center")
         if not self.mgr.apps:
             text(s, "Nessuna app trovata nella cartella apps/", (a.centerx, a.y + 170), 13, T["muted"], anchor="center")

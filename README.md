@@ -6,7 +6,8 @@ At its core is **PiLauncher**, a touch launcher written in Python/pygame. It sta
 framebuffer (no desktop environment), reads the touch panel directly, and updates itself from this repository's
 GitHub releases. On top of it run the apps: a wired **Network tester** that tells you which switch port a wall socket is
 patched to, a **Wi-Fi tester** for signal, channels and roaming problems, **Quick Keyboard** that types BitLocker
-recovery keys and other text into a PC over USB-C, and a **Settings** app.
+recovery keys and other text into a PC over USB-C, **PC diagnostics** that collects a read-only report from a Windows
+PC over USB-C, and a **Settings** app.
 
 > The user interface is in Italian. Screenshots below are rendered from the real launcher code with sample data.
 
@@ -25,6 +26,7 @@ recovery keys and other text into a PC over USB-C, and a **Settings** app.
   - [Wi-Fi tester](#wi-fi-tester)
   - [History](#history)
   - [Quick Keyboard](#quick-keyboard)
+  - [PC diagnostics](#pc-diagnostics)
 - [Over-the-air updates](#over-the-air-updates)
 - [Useful commands](#useful-commands)
 - [Repository layout](#repository-layout)
@@ -283,6 +285,54 @@ Requirements and limits:
 - Some company PCs block USB drives: in that case the USB drive mode does not show up on your PC, while the keyboard
   mode still works on the target PC.
 
+### PC diagnostics
+
+<p align="center">
+  <img src="docs/screenshots/pcdiag.png" width="420" alt="PC diagnostics">
+  <img src="docs/screenshots/pcdiag-run.png" width="420" alt="Diagnostics in progress">
+</p>
+<p align="center">
+  <img src="docs/screenshots/pcdiag-done.png" width="420" alt="Log ready">
+  <img src="docs/screenshots/pcdiag-log.png" width="420" alt="Log split by step">
+</p>
+
+Plug the gadget into a Windows PC and tap **Avvia diagnostica**: it collects a full read-only report of the PC in a
+few minutes, without touching the PC's keyboard.
+
+1. The gadget shows up as a **keyboard and a USB drive at the same time** (drive label `PIDIAG`). Before connecting it
+   writes the current `diag.ps1` script onto the drive.
+2. When Windows has loaded the drivers, the gadget presses **Win+R** and types one short command that finds the
+   `PIDIAG` drive and runs the script in PowerShell as the logged-on user. The command uses no AltGr keys, so it types
+   the same on Italian and US keyboards (the layout can still be switched).
+3. The script runs every check, each with a time limit, and writes `PCNAME_yyyy-mm-dd_hhmm.txt` onto the gadget's
+   drive. After every step it presses Scroll Lock: Windows sends the new LED state to every keyboard, so the gadget
+   counts the steps and shows the progress and the step in progress.
+4. At the end Scroll Lock is restored, the drive is ejected and the screen shows **Log pronto**.
+
+What it collects (**read only**: no `sfc`, `DISM /RestoreHealth`, `chkdsk /f` or other repairs; those are for you to
+decide afterwards): summary of PC and user with pending reboot, `systeminfo`, `Get-ComputerInfo`, BIOS and serial
+number, BitLocker (`manage-bde -status` plus the Explorer status, which works without admin rights), disks and free
+space, memory and top processes, `ipconfig /all`, adapters and network profiles, `netsh wlan show interfaces`,
+`route print`, proxy, gateway ping and `Test-NetConnection` (Internet, HTTPS), DNS servers and `nslookup` (also the
+domain controllers' SRV record), `nltest /dsgetdc:` and `dsregcmd /status`, `gpresult /r`, `Get-HotFix`, critical
+and error events of the last 7 days plus unexpected shutdowns and blue screens of the last 30, devices with problems,
+automatic services that are not running, antivirus and firewall, printers, time sync, battery health and
+`powercfg /batteryreport` (saved next to the log as an `.html` file).
+
+Admin rights are not needed: commands that require them (for example `manage-bde`) record "access denied" in the log
+and the script moves on. A command that hangs is stopped after its time limit.
+
+Getting the log out:
+- **On the gadget**: *Log salvati* lists the logs; each one is split by step, with steps that timed out, failed or
+  needed admin rights marked.
+- **Web page**: *Condividi via web* serves the logs on port 8080 for 30 minutes, with a *scarica* (download) link for
+  each, handy from a phone to upload the file to a chat or a ticket.
+- **USB drive**: *Chiavetta per il tuo PC* shows the `PIDIAG` drive to your own PC, to copy (or delete) the logs.
+
+Notes: the script can also be run by hand from the drive (`powershell -EP Bypass -File E:\diag.ps1`). Stay off the
+PC's keyboard and mouse while the gadget types the command. If nothing happens (Run dialog blocked by policy, drive
+not ready yet), tap **Scrivi di nuovo**. Same USB-C requirements as Quick Keyboard.
+
 ## Over-the-air updates
 
 ```
@@ -348,15 +398,16 @@ pilauncher/
 │   ├── qr.py               dependency-free QR code generator
 │   ├── webshare.py         read-only web page for reports
 │   ├── history.py          local test history
-│   ├── usbgadget.py        USB-C device mode (configfs): USB drive or keyboard
+│   ├── usbgadget.py        USB-C device mode (configfs): USB drive, keyboard or both
 │   ├── hidkeys.py          text to keyboard reports, Italian and US layouts
-│   ├── fatdisk.py          FAT disk image: format, list, read and wipe files
+│   ├── fatdisk.py          FAT disk image: format, list, read, write and wipe files
 │   └── home.py             home screen and app discovery
 └── apps/
     ├── settings.py         Settings
     ├── nettest/            Network tester (checks, IP config, tools, reports, servers, active scans, history)
     ├── wifitest/           Wi-Fi tester
-    └── quickkeys/          Quick Keyboard
+    ├── quickkeys/          Quick Keyboard
+    └── pcdiag/             PC diagnostics (script.py = the PowerShell script and its steps)
 ```
 
 ## Writing an app

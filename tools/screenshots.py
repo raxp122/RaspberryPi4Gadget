@@ -313,6 +313,34 @@ def main():
     shot("quickkeys-keyboard", km)
     shot("quickkeys-type", TypeScreen(mgr, km.files[0], km))
 
+    # PC diagnostics: progress, result and a sample log (no gadget: the screens get their state directly)
+    from apps.pcdiag import main as pd
+    from apps.pcdiag import script as ps
+    pdm = pd.PcDiag(mgr)
+    pdm.state, pdm.n_logs = "ok", 3
+    shot("pcdiag", pdm)
+    run = pd.RunScreen(mgr)
+    run.running, run.phase, run.steps, run.t0 = True, "run", 6, time.time() - 47
+    shot("pcdiag-run", run)
+    log = {"name": "PC-0042_2026-12-11_1432.txt", "pc": "PC-0042", "when": "11/12/2026 14:32", "size": 182000,
+           "entry": None}
+    run.running, run.phase, run.log, run.t_end = False, "done", log, run.t0 + 214
+    shot("pcdiag-done", run)
+    bodies = {
+        "BitLocker": "ERRORE: per eseguire questo strumento servono privilegi di amministratore (accesso negato).\n"
+                     "Stato visto da Esplora risorse:\n  Disco locale (C:)                ATTIVO",
+        "Dominio e Entra ID (nltest, dsregcmd)": "!! TIMEOUT: nessuna risposta in 90 s, passo interrotto",
+    }
+    sample = ["Diagnostica PC - PiLauncher v1.0.9", "PC: PC-0042   Utente: CORP\\mrossi   Data: 2026-12-11 14:32:05",
+              "PowerShell 5.1.19041.5247   Amministratore: False   Solo lettura: nessuna riparazione eseguita"]
+    for i, (title, _code, _t) in enumerate(ps.STEPS):
+        sample += ["", "=" * 78, f"[{i + 1}/{len(ps.STEPS)}] {title}", "=" * 78,
+                   bodies.get(title, "\n".join(f"riga {k} di esempio" for k in range(3 + i % 7))), "(1.2 s)"]
+    lv = pd.LogView(mgr, log, "\n".join(sample))
+    lv.build()
+    lv.widgets[0].offset = 4 * 40
+    shot("pcdiag-log", lv, build=False)
+
 
 if __name__ == "__main__":
     main()

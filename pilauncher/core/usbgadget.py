@@ -1,9 +1,10 @@
-"""USB-C del Pi 4 in modalità dispositivo (gadget) tramite configfs: chiavetta oppure tastiera.
+"""USB-C del Pi 4 in modalità dispositivo (gadget) tramite configfs: chiavetta, tastiera o entrambe (diagnostica).
 
 Serve l'overlay dwc2 in config.txt (enable_overlay) e un riavvio. Solo la porta USB-C può fare da dispositivo:
 le quattro USB-A del Pi 4 sono solo host.
 """
 import os
+import select
 import shutil
 import time
 
@@ -143,8 +144,11 @@ def stop():
     os.rmdir(G)
 
 
+PRODUCTS = {"keyboard": "Tastiera Rapida", "storage": "Chiavetta Tastiera Rapida", "diag": "Diagnostica PC"}
+
+
 def start(mode, image=None):
-    """mode 'storage' (chiavetta con l'immagine) o 'keyboard' (tastiera)."""
+    """mode 'storage' (chiavetta con l'immagine), 'keyboard' (tastiera) o 'diag' (tastiera + chiavetta insieme)."""
     _prepare()
     stop()
     udc = udc_name()
@@ -157,27 +161,74 @@ def start(mode, image=None):
     _w(G + "/bcdUSB", "0x0200")
     os.makedirs(G + "/strings/0x409")
     _w(G + "/strings/0x409/manufacturer", "PiLauncher")
-    _w(G + "/strings/0x409/product", "Tastiera Rapida" if mode == "keyboard" else "Chiavetta Tastiera Rapida")
+    _w(G + "/strings/0x409/product", PRODUCTS[mode])
     _w(G + "/strings/0x409/serialnumber", "pilauncher-" + mode)
     os.makedirs(G + "/configs/c.1/strings/0x409")
     _w(G + "/configs/c.1/strings/0x409/configuration", mode)
     _w(G + "/configs/c.1/MaxPower", "250")
-    if mode == "keyboard":
+    if mode in ("keyboard", "diag"):
         fn = G + "/functions/hid.usb0"
         os.makedirs(fn)
         _w(fn + "/protocol", "1")
         _w(fn + "/subclass", "1")
         _w(fn + "/report_length", "8")
         _w(fn + "/report_desc", BOOT_KEYBOARD)
-    else:
+        os.symlink(fn, G + "/configs/c.1/" + os.path.basename(fn))
+    if mode in ("storage", "diag"):
         fn = G + "/functions/mass_storage.usb0"
         os.makedirs(fn)
         _w(fn + "/stall", "1")
         _w(fn + "/lun.0/removable", "1")
         _w(fn + "/lun.0/ro", "0")
         _w(fn + "/lun.0/file", image)
-    os.symlink(fn, G + "/configs/c.1/" + os.path.basename(fn))
+        os.symlink(fn, G + "/configs/c.1/" + os.path.basename(fn))
     _w(G + "/UDC", udc)
+
+
+def storage_loaded():
+    """False quando il PC ha espulso la chiavetta (il driver chiude il file dell'immagine), None se non c'è."""
+    try:
+        return bool(open(G + "/functions/mass_storage.usb0/lun.0/file").read().strip())
+    except OSError:
+        return None
+
+
+class Leds:
+    """Spie della tastiera (Bloc Num, Bloc Maiusc, Bloc Scorr) che il PC manda al gadget.
+
+    Windows le tiene allineate su tutte le tastiere collegate: lo script della Diagnostica PC preme Bloc Scorr a
+    ogni passo finito e qui si contano i cambi.
+    """
+    SCROLL = 0x04
+
+    def __init__(self, dev=HIDG):
+        self.fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+        self.state = 0      # Bloc Scorr di solito è spento; Windows manda lo stato appena la tastiera è pronta
+        self.toggles = 0
+
+    def poll(self, timeout=0.0):
+        """Legge i rapporti arrivati; ritorna il numero totale di cambi di Bloc Scorr."""
+        while True:
+            r, _, _ = select.select([self.fd], [], [], timeout)
+            if not r:
+                return self.toggles
+            try:
+                data = os.read(self.fd, 8)
+            except BlockingIOError:
+                return self.toggles
+            timeout = 0
+            if not data:
+                return self.toggles
+            v = data[-1] & self.SCROLL   # 1 byte (senza ID del rapporto)
+            if v != self.state:
+                self.toggles += 1
+            self.state = v
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
 
 
 def active_mode():
@@ -186,7 +237,7 @@ def active_mode():
     except OSError:
         return None
     if any(f.startswith("hid") for f in funcs):
-        return "keyboard"
+        return "diag" if any(f.startswith("mass_storage") for f in funcs) else "keyboard"
     if any(f.startswith("mass_storage") for f in funcs):
         return "storage"
     return None
