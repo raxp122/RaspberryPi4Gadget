@@ -7,7 +7,8 @@ framebuffer (no desktop environment), reads the touch panel directly, and update
 GitHub releases. On top of it run the apps: a wired **Network tester** that tells you which switch port a wall socket is
 patched to, a **Wi-Fi tester** for signal, channels and roaming problems, **Quick Keyboard** that types BitLocker
 recovery keys and other text into a PC over USB-C, **PC diagnostics** that collects a read-only report from a Windows
-PC over USB-C, and a **Settings** app.
+PC over USB-C, a **Printer tester** that checks a printer or its wall socket and sends test pages, and a
+**Settings** app.
 
 > The user interface is in Italian. Screenshots below are rendered from the real launcher code with sample data.
 
@@ -27,6 +28,7 @@ PC over USB-C, and a **Settings** app.
   - [History](#history)
   - [Quick Keyboard](#quick-keyboard)
   - [PC diagnostics](#pc-diagnostics)
+  - [Printer tester](#printer-tester)
 - [Over-the-air updates](#over-the-air-updates)
 - [Useful commands](#useful-commands)
 - [Repository layout](#repository-layout)
@@ -333,6 +335,51 @@ Notes: the script can also be run by hand from the drive (`powershell -EP Bypass
 PC's keyboard and mouse while the gadget types the command. If nothing happens (Run dialog blocked by policy, drive
 not ready yet), tap **Scrivi di nuovo**. Same USB-C requirements as Quick Keyboard.
 
+### Printer tester
+
+<p align="center">
+  <img src="docs/screenshots/printtest-direct.png" width="420" alt="Cable plugged into the printer">
+  <img src="docs/screenshots/printtest-state.png" width="420" alt="Printer status">
+</p>
+<p align="center">
+  <img src="docs/screenshots/printtest-jack.png" width="420" alt="Printer wall socket">
+  <img src="docs/screenshots/printtest-listen.png" width="420" alt="Listening on the printer ports">
+</p>
+
+Two ways to connect the gadget:
+
+**Cable plugged into the printer** (*Cavo collegato alla stampante*). No switch, no DHCP server: the gadget finds the
+printer by listening to what it sends (ARP, IP traffic, DHCP requests, mDNS announcements, LLDP), then takes a free
+temporary address in the same subnet and checks:
+- ping and the printing ports: 9100 (RAW), 631 (IPP), 515 (LPD), 80/443 (web page);
+- status over SNMP (read-only `public` community) and IPP: model, name, location, serial number, page count, display
+  message, errors (paper, toner, door, jam…) and supply levels.
+
+*Stampa di prova* sends a test page with date, printer IP and the method used: plain text wrapped in PJL/PCL on port
+9100, a one-page PDF over IPP, a text page over LPD (queue name configurable) or a ZPL label for Zebra-compatible label
+printers. If the printer is set to DHCP and only sends requests, *Dai un IP alla stampante* answers them with a
+temporary address (`192.168.250.10`): the small DHCP server replies only to the MAC address found on the cable. The
+IP address can also be typed in by hand, read from the printer's configuration page.
+
+**Cable in the printer's wall socket** (*Cavo nella presa della stampante*). Runs the network tester checks (link,
+switch, port and VLAN, IP, gateway, DNS), then:
+- *Stampante*: the printer IP, subnet and gateway (saved on the Pi, with a list of recent printers). If the printer
+  answers, its ports and status are checked from the socket and ports with no answer are reported as probably
+  filtered by a firewall or ACL. If the printer is unplugged and its address is free, the gadget says whether the
+  socket is in the printer's subnet; if the socket is in another subnet, it points to a wrong VLAN.
+- *Print server*: name or IP, ping and ports 445 (SMB), 135 (RPC), 9100, 631.
+- *Usa l'IP della stampante sul tester* (printer unplugged only): the gadget takes the printer IP and gateway, so the
+  checks run exactly as the printer would see them. If the gateway does not answer, the socket is in another VLAN or
+  the switch port accepts only the printer's MAC (port security / NAC).
+- *Ascolta le porte*: with the printer IP, the gadget answers on 9100, 631, 515, 80 and SNMP and shows who connects
+  (the print server is recognised), print jobs with size and language (PCL, PostScript, PDF, ZPL…) and ARP requests
+  for the address. From the print server run `Test-NetConnection <ip> -Port 9100` or send a job to the queue: if
+  it shows up, the path from the server to the socket works. Received jobs are discarded, not printed.
+
+The temporary address uses a separate NetworkManager profile (`pilauncher-print`) that never starts on its own: leaving
+the app restores the usual configuration. Results go to the reports (text, QR code, web page) and to the printer
+history (`history-print.jsonl`).
+
 ## Over-the-air updates
 
 ```
@@ -401,13 +448,15 @@ pilauncher/
 │   ├── usbgadget.py        USB-C device mode (configfs): USB drive, keyboard or both
 │   ├── hidkeys.py          text to keyboard reports, Italian and US layouts
 │   ├── fatdisk.py          FAT disk image: format, list, read, write and wipe files
+│   ├── printdiag.py        printers: SNMP, IPP, test pages (RAW, IPP, LPD, ZPL), discovery, mini DHCP, port listener
 │   └── home.py             home screen and app discovery
 └── apps/
     ├── settings.py         Settings
     ├── nettest/            Network tester (checks, IP config, tools, reports, servers, active scans, history)
     ├── wifitest/           Wi-Fi tester
     ├── quickkeys/          Quick Keyboard
-    └── pcdiag/             PC diagnostics (script.py = the PowerShell script and its steps)
+    ├── pcdiag/             PC diagnostics (script.py = the PowerShell script and its steps)
+    └── printtest/          Printer tester
 ```
 
 ## Writing an app

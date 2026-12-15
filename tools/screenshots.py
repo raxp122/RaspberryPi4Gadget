@@ -297,6 +297,86 @@ def main():
                                    "n_aps": 6, "hints": ["Segnale debole"] if sig < -67 else []})
     shot("history-net", HistoryScreen(mgr, "net"))
 
+    # Printer tester
+    from core import printdiag as pd
+    from apps.printtest.main import PrintTest
+    from apps.printtest.direct import DirectScreen
+    from apps.printtest.jack import JackScreen, PrinterSetup, ListenScreen
+    from apps.printtest.common import PrintMenu
+    from apps.nettest.common import Detail as PDetail
+    pd.temp_ip_off = lambda *a, **k: None
+    pd.temp_ip_on = lambda addr, prefix, *a, **k: (True, f"Il tester usa {addr}/{prefix}")
+    pd.sniff_peer = lambda *a, **k: [{
+        "mac": "a0:b3:cc:12:34:56", "vendor": "Sample Printers Inc.", "ips": {"192.168.10.45": 14}, "probes": [],
+        "dhcp": 0, "hostname": "", "vendor_class": "", "mdns": ["Laser 4100 [123456]"], "lldp": None, "frames": 31}]
+    pd.port_scan = lambda ip, ports=pd.PRINT_PORTS, *a, **k: [
+        (p, n, {"ok": p != 515, "ms": 3, "error": "" if p != 515 else "Rifiutata (servizio spento)"}) for p, n in ports]
+    snmp = {"ok": True, "error": "", "version": "v2c", "descr": "Laser 4100 series", "name": "PRN-ACCOUNTING",
+            "location": "Floor 2, room 14", "model": "Laser 4100 series", "serial": "SN0012345", "pages": 48213,
+            "display": "Ready", "status": "pronta", "dev_status": "con avvisi", "errors": ["toner in esaurimento"],
+            "supplies": [{"name": "Black toner", "pct": 8, "level": 240}, {"name": "Drum unit", "pct": 62,
+                                                                           "level": 6200}]}
+    pd.printer_snmp = lambda *a, **k: dict(snmp)
+    pd.ipp_info = lambda *a, **k: {"ok": True, "path": "/ipp/print", "status": 0, "error": "", "attrs": {
+        "printer-make-and-model": ["Laser 4100 series"], "printer-state": [3],
+        "printer-state-reasons": ["toner-low-report"],
+        "document-format-supported": ["application/pdf", "image/urf", "application/vnd.hp-PCL"]}}
+    shot("printtest", PrintTest(mgr))
+    ds = DirectScreen(mgr)
+    mgr.stack = [ds]
+    ds.enter()
+    for _ in range(100):
+        time.sleep(0.1)
+        if not ds.diag.running and ds.diag.get("state")["st"] not in ("wait", "run"):
+            break
+    ds.build()
+    shot("printtest-direct", ds, build=False)
+    st = ds.diag.get("state")
+    shot("printtest-state", PDetail(mgr, "Stato della stampante", st["rows"], st["hints"]))
+    shot("printtest-print", PrintMenu(mgr, ds.diag.printer_ip, ds.diag.open_ports, ds.diag.ipp))
+    ds.diag.close()
+
+    ctx.config["printtest"] = {"jack": {"ip": "10.20.6.45", "prefix": 24, "gw": "10.20.6.1",
+                                        "server": "ps01.example.local"}}
+    nd.arp_duplicate = lambda *a, **k: None
+    js = JackScreen(mgr)
+    js.diag.listener.lldp = {"proto": "LLDP", "name": "SW-FLOOR2", "port": "Gi1/0/14", "port_desc": "Room 14 printer",
+                             "vlan": 20, "mgmt": "10.20.0.2"}
+    js.diag.listener.start = lambda: js.diag.listener
+    mgr.stack = [js]
+    js.enter()
+    for _ in range(100):
+        time.sleep(0.1)
+        if not js.diag.running and js.diag.get("srv")["st"] not in ("wait", "run"):
+            break
+    shot("printtest-jack", js)
+    pr = js.diag.get("prn")
+    shot("printtest-jack-printer", PDetail(mgr, "Stampante", pr["rows"], pr["hints"]))
+    shot("printtest-setup", PrinterSetup(mgr, js))
+    js.diag.close()
+
+    class _FakeListener:
+        errors, counts = [], {9100: 2, 631: 0, 515: 0, 161: 5}
+
+        def __init__(self, ip, on_event=None):
+            t = time.time()
+            self.events = [(t - 95, "10.20.0.1", 0, "cerca la stampante (ARP)"),
+                           (t - 80, "10.20.1.40", 161, "richiesta SNMP"),
+                           (t - 42, "10.20.1.40", 9100, "connessione senza dati (controllo della porta)"),
+                           (t - 12, "10.20.1.40", 9100, "lavoro di stampa 182 KB (PJL + PCLXL)")]
+
+        def start(self):
+            return self
+
+        def close(self):
+            pass
+    pd.PortListener = _FakeListener
+    ls = ListenScreen(mgr, "10.20.6.45", "10.20.1.40")
+    ls.started -= 125
+    mgr.stack = [ls]
+    ls.enter()
+    shot("printtest-listen", ls, build=False)
+
     # Quick keyboard
     from apps.quickkeys.main import QuickKeys, StorageMode, KeyboardMode, TypeScreen
     qk = QuickKeys(mgr)
