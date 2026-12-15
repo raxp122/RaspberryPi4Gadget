@@ -27,4 +27,4 @@ class PrintTest(Screen):
         self.widgets = [ListView(self.body, items, 56, on_select=lambda it: it["act"]())]
 
 
-APP = {"name": "Tester stampanti", "icon": icon_printer, "color": (200, 120, 40), "order": 9, "screen": PrintTest}
+APP = {"name": "Tester stampanti", "icon": icon_printer, "color": (190, 80, 100), "order": 9, "screen": PrintTest}
